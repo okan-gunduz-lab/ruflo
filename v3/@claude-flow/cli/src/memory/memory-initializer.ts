@@ -2729,6 +2729,90 @@ export async function listEntries(options: {
 }
 
 /**
+ * Aggregate memory statistics (total, embedding coverage, per-namespace counts)
+ * computed with COUNT/GROUP BY — never by materializing rows.
+ *
+ * #2289: the `memory_stats` MCP tool used to call `listEntries({ limit: 100000 })`
+ * purely to count entries. On the AgentDB-bridge path a huge LIMIT triggered
+ * runaway background allocation that OOM-crashed `memory stats`. This helper
+ * replaces that pattern with bounded aggregate queries (bridge first, raw
+ * sql.js fallback), so heap stays flat regardless of store size.
+ */
+export async function getMemoryStats(options: {
+  dbPath?: string;
+} = {}): Promise<{
+  success: boolean;
+  total: number;
+  withEmbeddings: number;
+  namespaces: Record<string, number>;
+  error?: string;
+}> {
+  // ADR-053: Try AgentDB v3 bridge first.
+  const bridge = await getBridge();
+  if (bridge) {
+    const r = await bridge.bridgeMemoryStats({ dbPath: options.dbPath });
+    if (r) {
+      return { success: true, total: r.total, withEmbeddings: r.withEmbeddings, namespaces: r.namespaces };
+    }
+  }
+
+  // Fallback: raw sql.js aggregate queries.
+  const swarmDir = getMemoryRoot();
+  const dbPath = options.dbPath || path.join(swarmDir, 'memory.db');
+
+  try {
+    if (!fs.existsSync(dbPath)) {
+      return { success: false, total: 0, withEmbeddings: 0, namespaces: {}, error: 'Database not found' };
+    }
+    await ensureSchemaColumns(dbPath);
+
+    const initSqlJs = (await import('sql.js')).default;
+    const SQL = await initSqlJs();
+    const fileBuffer = readFileMaybeEncrypted(dbPath, null);
+    const db = new SQL.Database(fileBuffer);
+
+    // #2120 — accept NULL status as legacy-active.
+    const statusFilter = `(status = 'active' OR status IS NULL)`;
+    const scalar = (sql: string): number => {
+      const stmt = db.prepare(sql);
+      let v = 0;
+      if (stmt.step()) {
+        const row = stmt.get();
+        v = (row?.[0] as number) || 0;
+      }
+      stmt.free();
+      return v;
+    };
+
+    const total = scalar(`SELECT COUNT(*) FROM memory_entries WHERE ${statusFilter}`);
+    const withEmbeddings = scalar(
+      `SELECT COUNT(*) FROM memory_entries WHERE ${statusFilter} AND embedding IS NOT NULL AND LENGTH(embedding) > 10`
+    );
+
+    const namespaces: Record<string, number> = {};
+    const nsStmt = db.prepare(
+      `SELECT COALESCE(namespace, 'default') as ns, COUNT(*) as cnt FROM memory_entries WHERE ${statusFilter} GROUP BY COALESCE(namespace, 'default')`
+    );
+    while (nsStmt.step()) {
+      const [ns, cnt] = nsStmt.get() as [string, number];
+      namespaces[ns || 'default'] = cnt || 0;
+    }
+    nsStmt.free();
+    db.close();
+
+    return { success: true, total, withEmbeddings, namespaces };
+  } catch (error) {
+    return {
+      success: false,
+      total: 0,
+      withEmbeddings: 0,
+      namespaces: {},
+      error: error instanceof Error ? error.message : String(error)
+    };
+  }
+}
+
+/**
  * Get a specific entry from the memory database
  */
 export async function getEntry(options: {
@@ -3022,6 +3106,7 @@ export default {
   storeEntry,
   searchEntries,
   listEntries,
+  getMemoryStats,
   getEntry,
   deleteEntry,
   rebuildSearchIndex,

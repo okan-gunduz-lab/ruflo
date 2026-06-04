@@ -227,6 +227,7 @@ async function getMemoryFunctions() {
     storeEntry,
     searchEntries,
     listEntries,
+    getMemoryStats,
     getEntry,
     deleteEntry,
     initializeMemoryDatabase,
@@ -237,6 +238,7 @@ async function getMemoryFunctions() {
     storeEntry,
     searchEntries,
     listEntries,
+    getMemoryStats,
     getEntry,
     deleteEntry,
     initializeMemoryDatabase,
@@ -696,27 +698,24 @@ export const memoryTools: MCPTool[] = [
     },
     handler: async () => {
       await ensureInitialized();
-      const { checkMemoryInitialization, listEntries } = await getMemoryFunctions();
+      const { checkMemoryInitialization, getMemoryStats } = await getMemoryFunctions();
 
       try {
         const status = await checkMemoryInitialization();
-        const allEntries = await listEntries({ limit: 100000 });
+        // #2289: derive counts via bounded COUNT/GROUP BY aggregates instead of
+        // pulling every row with `listEntries({ limit: 100000 })`, which OOM-
+        // crashed `memory stats` (8 GB heap) on the AgentDB-bridge path.
+        const stats = await getMemoryStats();
 
-        // Count by namespace
-        const namespaces: Record<string, number> = {};
-        let withEmbeddings = 0;
-
-        for (const entry of allEntries.entries) {
-          namespaces[entry.namespace] = (namespaces[entry.namespace] || 0) + 1;
-          if (entry.hasEmbedding) withEmbeddings++;
-        }
+        const namespaces = stats.namespaces;
+        const withEmbeddings = stats.withEmbeddings;
 
         return {
           initialized: status.initialized,
-          totalEntries: allEntries.total,
+          totalEntries: stats.total,
           entriesWithEmbeddings: withEmbeddings,
-          embeddingCoverage: allEntries.total > 0
-            ? `${((withEmbeddings / allEntries.total) * 100).toFixed(1)}%`
+          embeddingCoverage: stats.total > 0
+            ? `${((withEmbeddings / stats.total) * 100).toFixed(1)}%`
             : '0%',
           namespaces,
           backend: 'sql.js + HNSW',

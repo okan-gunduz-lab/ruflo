@@ -777,21 +777,20 @@ const statsCommand: Command = {
       // a fresh call still resolves quickly because we only need the
       // metadata, not a real embedding.
       try {
-        const { loadEmbeddingModel, getHNSWStatus } = await import('../memory/memory-initializer.js');
-        const embedding = await loadEmbeddingModel({ verbose: false });
+        const { getHNSWStatus } = await import('../memory/memory-initializer.js');
         const hnsw = getHNSWStatus();
-        // Map model name → semantic capability so users can spot the
-        // hash-fallback case without reading docs.
-        const semanticProviders = new Set([
-          'Xenova/all-MiniLM-L6-v2',
-          'Xenova/all-mpnet-base-v2',
-          'Xenova/bge-small-en-v1.5',
-          'agentic-flow',
-          'agentic-flow/reasoningbank',
-          'ruvector/onnx',
-          'cached',
-        ]);
-        const isSemantic = embedding.success && semanticProviders.has(embedding.modelName);
+
+        // #2289 — derive the embedding picture from CHEAP metadata only.
+        // The previous code called loadEmbeddingModel() here purely to print a
+        // provider line; on a cold cache without network that loader walks a
+        // 6-level fallback chain and ran the heap away (8 GB → OOM), crashing
+        // `memory stats`. We never need a live model load to render stats:
+        //   • dimensions come from the HNSW/vector backend status, and
+        //   • the hash fallback is 128-dim while the real ONNX models are
+        //     ≥256-dim (all-MiniLM = 384), so the dimension alone tells us
+        //     whether semantic search is active — no model load required.
+        const dims = hnsw.dimensions || 384;
+        const isSemantic = dims >= 256;
 
         output.writeln();
         output.writeln(output.bold('Embedding'));
@@ -803,11 +802,11 @@ const statsCommand: Command = {
           data: [
             {
               metric: 'Provider',
-              value: embedding.success
-                ? embedding.modelName
-                : output.warning(`unavailable: ${embedding.error || 'unknown'}`),
+              value: isSemantic
+                ? output.success(`vector backend (${dims}-dim)`)
+                : output.warning(`hash fallback (${dims}-dim)`),
             },
-            { metric: 'Dimensions', value: String(embedding.dimensions) },
+            { metric: 'Dimensions', value: String(dims) },
             {
               metric: 'Semantic Search',
               value: isSemantic

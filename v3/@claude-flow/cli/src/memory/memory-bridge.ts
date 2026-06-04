@@ -964,6 +964,65 @@ export async function bridgeListEntries(options: {
 }
 
 /**
+ * Aggregate memory statistics via AgentDB v3 — WITHOUT materializing rows.
+ *
+ * #2289: `memory_stats` previously called `listEntries({ limit: 100000 })`
+ * just to derive counts, pulling every row (content + embedding BLOBs) into
+ * memory. On the AgentDB-bridge path a large LIMIT triggered runaway
+ * background allocation that grew the heap to 8 GB and OOM-crashed the
+ * `memory stats` command. Counts belong in SQL: COUNT(*), COUNT over the
+ * embedding column, and a GROUP BY namespace — bounded, BLOB-free, O(1) heap.
+ */
+export async function bridgeMemoryStats(options: {
+  dbPath?: string;
+} = {}): Promise<{
+  total: number;
+  withEmbeddings: number;
+  namespaces: Record<string, number>;
+} | null> {
+  const registry = await getRegistry(options.dbPath);
+  if (!registry) return null;
+
+  const ctx = getDb(registry);
+  if (!ctx) return null;
+
+  // #2120 — treat NULL status as legacy-active, same as bridgeListEntries.
+  const statusFilter = `(status = 'active' OR status IS NULL)`;
+
+  try {
+    let total = 0;
+    let withEmbeddings = 0;
+    const namespaces: Record<string, number> = {};
+
+    const totalRow = ctx.db
+      .prepare(`SELECT COUNT(*) as cnt FROM memory_entries WHERE ${statusFilter}`)
+      .get() as { cnt?: number } | undefined;
+    total = totalRow?.cnt ?? 0;
+
+    // hasEmbedding mirrors bridgeListEntries: a non-null blob longer than 10.
+    const embRow = ctx.db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM memory_entries WHERE ${statusFilter} AND embedding IS NOT NULL AND LENGTH(embedding) > 10`
+      )
+      .get() as { cnt?: number } | undefined;
+    withEmbeddings = embRow?.cnt ?? 0;
+
+    const nsRows = ctx.db
+      .prepare(
+        `SELECT COALESCE(namespace, 'default') as ns, COUNT(*) as cnt FROM memory_entries WHERE ${statusFilter} GROUP BY COALESCE(namespace, 'default')`
+      )
+      .all() as { ns?: string; cnt?: number }[];
+    for (const r of nsRows) {
+      namespaces[r.ns || 'default'] = r.cnt ?? 0;
+    }
+
+    return { total, withEmbeddings, namespaces };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Get a specific entry via AgentDB v3.
  * Phase 2: TieredCache consulted before DB hit.
  */
