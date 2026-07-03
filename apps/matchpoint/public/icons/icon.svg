@@ -1,0 +1,13 @@
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#32d583"/>
+      <stop offset="1" stop-color="#039855"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <!-- location pin forming an "M" point -->
+  <path d="M256 116c-62 0-112 49-112 110 0 78 96 158 108 168a6 6 0 0 0 8 0c12-10 108-90 108-168 0-61-50-110-112-110z" fill="#ffffff"/>
+  <circle cx="256" cy="226" r="52" fill="#039855"/>
+  <path d="M232 200v52m0-52 24 30 24-30v52" stroke="#ffffff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>
